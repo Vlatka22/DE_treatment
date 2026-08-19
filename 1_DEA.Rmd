@@ -1,0 +1,197 @@
+---
+title: "Differential Expression Analysis"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, cache = TRUE)
+```
+
+```{r libs, message = FALSE, warning = FALSE}
+library(tidyr)
+library(dplyr)
+library(tibble)
+library(ggplot2)
+library(patchwork)
+library(DESeq2)
+```
+
+```{r wd}
+#--------- Set working dir
+setwd("C:/Users/Vlatka/Desktop/HS_code")
+```
+
+```{r import functions, message = FALSE, warning = FALSE}
+#--------- Import functions
+source('fun_DEA_hs.R')
+```
+
+### 1 Get data
+```{r get data}
+#--------- Import data  
+# 58735 x 57
+tmp <- read.csv("Data/gene_count.csv", header = TRUE, row.names=1)
+names(tmp)
+```
+
+```{r extract counts}
+#--------- Get gene counts
+# Counts
+counts <- tmp[1:48] # 58735 x 48
+# Correct B to B1
+names(counts) <- sub("B_", "B1_", names(counts)) # B to B1
+names(counts)
+```
+
+```{r filter genes}
+#--------- Filter genes
+# Keep only genes with count >= 10 in at least 4 samples
+keep <- rowSums(counts>=10) > 4
+counts <- counts[keep,] # 18712 x 48
+```
+
+```{r get feature metadata}
+#--------- Get feature (genes) metadata
+features <- tmp[keep, 49:dim(tmp)[2]] # 18712 x 9
+names(features)
+# Remove tmp var
+rm(tmp)
+```
+
+```{r get sample metadata}
+#--------- Get sample metadata
+# Important: 'condition' & 'replicate' to match names(counts)
+n_char <- nchar(names(counts))
+
+samples <- data.frame(
+  "genotype" = factor(substr(names(counts), 1,  1)),
+  "cell_line" = factor(substr(names(counts), 2, 2)),
+  "replicate" = factor(substr(names(counts), n_char, n_char)),
+  "condition" = factor(substr(names(counts), 4,  4)),
+  row.names = names(counts)
+)
+head(samples)
+```
+
+##### Check: plot count distribution
+```{r plot settings}
+# --------- Plot settings
+# Define colour-codes
+# Control/Treatment
+col_cond <- c("#DDCC77","#CC6677") %>% setNames(c("C", "T"))
+# Genotype
+col_gen <- c("#44AA99", "#0072B2", "#AA4499") %>% setNames(c("W", "M", "B"))
+```
+
+```{r plot count, fig.height = 8, fig.width = 14}
+# --------- PLOT 
+# Plot all samples
+p1 <- plot_counts(counts, samples, condition, col_cond)
+
+# Plot all samples, organized by condition or replicate
+p2 <- plot_counts(counts, samples, condition, col_cond, 
+              facet_by = "replicate", if_leg = FALSE)
+p3 <- plot_counts(counts, samples, genotype, col_gen, facet_by = "condition")
+
+p <- p1 / (p2 | p3); p
+```
+
+### 2. Differential expression analysis (DEA)
+```{r check data}
+#--------- Critical check
+all(row.names(samples)==names(counts))
+```
+
+```{r DEA}
+#--------- Set metadata according to experimental setup
+# Set reference levels to control
+samples$condition <- factor(samples$condition, levels = c("C", "T"))
+
+# Nest replicate within cell line
+samples$line_replicate <- factor(paste(samples$cell_line, samples$replicate, sep = "_"))
+
+# Create DESeqDataSet object
+# Construct a neutral dataset (no model design yet)
+dds <- DESeqDataSetFromMatrix(countData = counts,
+                              colData = samples,
+                              design = ~ 1) 
+```
+
+##### Check: plot normalised count distribution
+```{r plot norm_counts, fig.height = 8, fig.width = 14}
+#--------- Get normalised data
+# size factor (median-of-ratios)
+dds <- estimateSizeFactors(dds)
+
+# Normalized counts
+norm_counts = counts(dds, normalized = TRUE)
+
+#--------- PLOT counts distribution
+# Plot all samples
+p1 <- plot_counts(norm_counts, samples, condition, col_cond)
+
+# Plot all samples, organized by condition or replicate
+p2 <- plot_counts(norm_counts, samples, condition, col_cond, 
+              facet_by = "replicate", if_leg = FALSE)
+p3 <- plot_counts(norm_counts, samples, genotype, col_gen, facet_by = "condition")
+
+p1 / (p2 | p3) + plot_annotation(tag_levels = 'A')
+```
+
+#### Run DEA
+```{r run DEA and get results, message = FALSE}
+#--------- Run DEA per genotype
+# in get_res(): design(dds) <- ~ line_replicate + condition
+res_W <- get_res(dds, "W")
+res_M <- get_res(dds, "M")
+res_B <- get_res(dds, "B")
+```
+
+##### Check: plot top genes in each cell line, replicate wise (paired C-T)
+```{r plot De settings}
+#--------- Extend DE results (-log10p, gene info etc.)
+# Get gene names & info
+gene_info <- features %>% 
+  rownames_to_column(var = "gene_id") %>% dplyr::select(gene_id, gene_name)
+
+res_W <- add_res(res_W, gene_info)
+res_M <- add_res(res_M, gene_info)
+res_B <- add_res(res_B, gene_info)
+
+#--------- simplify the plotting function
+plot_top <- function(genotype, res, n_genes){
+  
+  # Get top n most significant DE genes
+  top_res <- res %>% arrange(pvalue) %>% head(n_genes)
+  print(top_res$gene_name)
+  
+  # Plot - Compare samples between replicates
+  p1 <- plot_top_DE_repl(norm_counts, "Condition", "C", 
+                         cell_line = 1, "Genotype", genotype,
+                         top_res, samples, "T", col_cond)
+  p2 <- plot_top_DE_repl(norm_counts, "Condition", "C", 
+                         cell_line = 2, "Genotype", genotype,
+                         top_res, samples, "T", col_cond)
+  p1 | p2
+}
+```
+
+```{r plot, fig.height = 5, fig.width = 14}
+#--------- Plot treatment response pair-wise
+plot_top("W", res_W, 9)
+plot_top("M", res_M, 9)
+plot_top("B", res_B, 9)
+```
+
+```{r export}
+#-------- EXPORT DE results
+if (!dir.exists("R_data")) dir.create("R_data")
+save(res_W, res_M, res_B, file = "R_data/DEA.RData")
+```
+
+### Session information
+```{r session info}
+sessionInfo()
+```

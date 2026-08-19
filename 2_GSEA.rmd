@@ -1,0 +1,103 @@
+---
+title: "GSEA"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r libs, message = FALSE, warning = FALSE}
+library(dplyr)
+library(ggplot2)
+library(stringr)
+library(fgsea)
+library(org.Hs.eg.db)
+library(msigdbr)
+```
+
+```{r wd}
+#--------- Set working dir
+setwd("C:/Users/Vlatka/Desktop/HS_code")
+```
+
+```{r import functions}
+#--------- Import functions
+source('fun_GSEA_hs.R')
+```
+
+### 1 Get data
+```{r get data}
+#--------- Load data
+# Select genotype
+res_name = "res_M"
+genotype = "M" # only in titles
+
+# = Load data
+res <- get_deg(res_name, "R_data/DEA.RData")
+```
+
+```{r ranked}
+#--------- Get ranked genes list
+# if_deseq: rank by -log(p)*sign(FC)
+ranked_genes <- rank_deseq(res, gene_id)
+```
+
+### 2 Gene set enrichment (GSEA)
+```{r get gene sets}
+#--------- Get KEGG and Reactome pathways
+# Get KEGG gene sets from the Molecular Signatures Database (MSigDB)
+kegg_set <- msigdbr(species  = "Homo sapiens", collection = "C2") %>% 
+  filter(gs_subcollection %in% c("CP:KEGG_LEGACY"))
+
+# Get REACTOME gene sets
+reactome_set <- msigdbr(species  = "Homo sapiens", collection = "C2") %>%
+  filter(gs_subcollection %in% c("CP:REACTOME"))
+
+# COnvert to .gmt-like form needed for fgsea package
+kegg_list <- split(kegg_set$ensembl_gene, kegg_set$gs_name) 
+reactome_list <- split(reactome_set$ensembl_gene, reactome_set$gs_name) 
+```
+
+```{r gsea, warning = FALSE}
+#--------- Run GSEA with a pathway gene set
+gsea_res_kegg <- run_gsea(kegg_list, ranked_genes)
+gsea_res_reactome <- run_gsea(reactome_list, ranked_genes)
+```
+
+```{r expand results}
+#--------- Extend GO results (-log10FDR, pathway names readability)
+# Add -log10FDR, remove 'KEGG' and 'REACTOME' from term names
+res_kegg <- mod_path_res(gsea_res_kegg)
+res_reactome <- mod_path_res(gsea_res_reactome)
+
+#--------- Get top enriched terms (for plotting)
+top_n_path <- function(gsea_res, n_terms, rank_by = desc(abs(NES)) ){
+  gsea_res <- gsea_res %>% arrange({{rank_by}}) %>% slice_head(n = n_terms)
+  return(gsea_res)
+}
+
+# Get top terms
+top_kegg <- top_n_path(res_kegg, 20, rank_by = desc(abs(NES)))
+top_reactome <- top_n_path(res_reactome, 20, rank_by = desc(abs(NES)))
+```
+
+```{r kegg plot, fig.height = 5, fig.width = 6}
+# --------- PLOT
+# Plot normalize enrichment score, FDR and set size
+p1 <- dotplot_gsea_path(top_kegg, genotype, 70, 7); p1
+```
+
+```{r reactome plot, fig.height = 5, fig.width = 8}
+p2 <- dotplot_gsea_path(top_reactome, genotype, 70, 7); p2
+```
+```{r export plot}
+# Export plots
+n_kegg <- dim(top_kegg)[1]
+ggsave(paste0(genotype, "_KEGG.png"), p1, 
+       width = 6, height = 1 + 0.15 * n_kegg)
+ggsave(paste0(genotype, "_REACTOME.png"), p2, width = 8, height = 7)
+```
+
+### Session information
+```{r session info}
+sessionInfo()
+```
